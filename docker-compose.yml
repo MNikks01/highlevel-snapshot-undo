@@ -1,0 +1,36 @@
+# Local stack: Postgres, API, two workers, Jaeger for traces. Sandbox mode: no HighLevel credentials needed.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment: { POSTGRES_USER: snap, POSTGRES_PASSWORD: snap, POSTGRES_DB: snap }
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U snap"], interval: 3s, retries: 20 }
+    volumes: [pgdata:/var/lib/postgresql/data]
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    ports: ["16686:16686", "4318:4318"]
+
+  api:
+    build: .
+    environment: &env
+      DATABASE_URL: postgres://snap:snap@postgres:5432/snap
+      HIGHLEVEL_MODE: sandbox
+      SANDBOX_FAULT_RATE: ${SANDBOX_FAULT_RATE:-0}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      LOG_LEVEL: info
+      ROLE: api
+    ports: ["${API_PORT:-3000}:3000"]
+    stop_grace_period: 30s
+    depends_on: { postgres: { condition: service_healthy } }
+
+  worker:
+    build: .
+    environment:
+      <<: *env
+      ROLE: worker
+    deploy: { replicas: 2 }
+    stop_grace_period: 30s
+    depends_on: { postgres: { condition: service_healthy } }
+
+volumes:
+  pgdata:

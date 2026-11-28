@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snapshot undo</title>
+<style>
+  :root { --fg: #1d2330; --muted: #4d5566; --line: #d9dee7; --bg: #f7f8fa; --accent: #1d5bd6; --ok: #1f7a45; --warn: #8a5300; --bad: #b42318; color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; color: var(--fg); background: var(--bg); }
+  main { max-width: 1040px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 20px; margin: 0 0 4px; } h2 { font-size: 15px; margin: 24px 0 8px; }
+  p.sub { color: var(--muted); margin: 0 0 16px; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 16px; overflow-x: auto; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button { font: inherit; padding: 7px 12px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
+  button.ghost { background: #fff; color: var(--accent); }
+  label { color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; background: #eef2ff; font-size: 12px; }
+  .done, .completed { background: #e7f6ec; color: var(--ok); } .conflict, .manual, .needs_attention { background: #fff4e0; color: var(--warn); } .failed { background: #fdecea; color: var(--bad); }
+  #msg { color: var(--bad); min-height: 20px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Snapshot undo</h1>
+  <p class="sub">Version every snapshot push, see what it changed in each sub-account, and revert it. Assets edited by the client after the push are flagged, not overwritten.</p>
+  <div class="card">
+    <div class="row">
+      <button id="seed" class="ghost">1. Seed 5 sub-accounts</button>
+      <button id="register" class="ghost">2. Register push of "Agency Template v2"</button>
+      <button id="run" class="ghost">3. Run the push (sandbox)</button>
+      <button id="drift" class="ghost">Client edits loc_002</button>
+      <button id="plan" class="ghost">4. Plan revert</button>
+      <button id="revert">5. Revert</button>
+      <label><input type="checkbox" id="force"> force (overwrite local edits)</label>
+    </div>
+    <div id="msg"></div>
+    <div id="status">Nothing yet.</div>
+  </div>
+  <h2>What the push changed (loc_001)</h2>
+  <div class="card"><table><thead><tr><th>Type</th><th>Name</th><th>Change</th><th>Fields</th></tr></thead><tbody id="diff"></tbody></table></div>
+  <h2>Revert steps</h2>
+  <div class="card"><table><thead><tr><th>Sub-account</th><th>Type</th><th>Name</th><th>Change</th><th>Action</th><th>Status</th><th>Detail</th></tr></thead><tbody id="steps"></tbody></table></div>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  let push = null, locations = [];
+  async function api(path, body) {
+    const res = await fetch(path, body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json', 'x-actor': 'demo-ui' }, body: JSON.stringify(body) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || data.error || res.status);
+    return data;
+  }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function guard(fn) { $('msg').textContent = ''; try { await fn(); } catch (e) { $('msg').textContent = e.message; } }
+  async function waitPush(target) { for (let i = 0; i < 100; i++) { const p = await api(`/v1/pushes/${push}`); $('status').innerHTML = `Push <span class="pill">${esc(p.status)}</span>`; if (p.status === target || p.status === 'failed') return p; await sleep(300); } }
+  async function showDiff() {
+    const d = await api(`/v1/pushes/${push}/diff?locationId=loc_001`);
+    $('diff').innerHTML = d.locations[0].changes.map((c) => `<tr><td>${esc(c.type)}</td><td>${esc(c.name)}</td><td>${esc(c.change)}</td><td>${esc((c.fields || []).join(', '))}</td></tr>`).join('');
+  }
+  async function revert(dryRun) {
+    const r = await api(`/v1/pushes/${push}/reverts`, { dryRun, force: $('force').checked });
+    for (let i = 0; i < 100; i++) {
+      const s = await api(`/v1/reverts/${r.id}`);
+      $('status').innerHTML = `${dryRun ? 'Plan' : 'Revert'} <span class="pill ${esc(s.status)}">${esc(s.status)}</span> ` + s.locations.map((l) => `${esc(l.location_id)} <span class="pill ${esc(l.status)}">${esc(l.status)}</span>`).join(' ');
+      if (!['queued', 'running'].includes(s.status)) break;
+      await sleep(300);
+    }
+    const { items } = await api(`/v1/reverts/${r.id}/steps`);
+    $('steps').innerHTML = items.filter((s) => s.action !== 'none' || s.location_id === 'loc_001').slice(0, 300).map((s) => `<tr><td>${esc(s.location_id)}</td><td>${esc(s.asset_type)}</td><td>${esc(s.name)}</td><td>${esc(s.change)}</td>
+      <td><span class="pill ${esc(s.action)}">${esc(s.action)}</span></td><td>${esc(s.status)}</td><td>${esc(s.detail)}</td></tr>`).join('');
+  }
+  $('seed').onclick = () => guard(async () => { const r = await api('/v1/sandbox/seed', { locations: 5 }); locations = r.locations; $('status').textContent = `Seeded ${locations.length} sub-accounts with ${r.assetsPerLocation} assets each.`; });
+  $('register').onclick = () => guard(async () => { if (!locations.length) locations = ['loc_001', 'loc_002', 'loc_003', 'loc_004', 'loc_005']; const p = await api('/v1/pushes', { snapshotId: 'snap_v2', locationIds: locations, label: 'Agency Template v2' }); push = p.id; await waitPush('ready_to_push'); });
+  $('run').onclick = () => guard(async () => { await api(`/v1/sandbox/pushes/${push}/run`, {}); await waitPush('captured'); await showDiff(); });
+  $('drift').onclick = () => guard(async () => { const r = await api('/v1/sandbox/locations/loc_002/drift', {}); $('status').textContent = `loc_002: ${r.edited} assets edited by the client after the push.`; });
+  $('plan').onclick = () => guard(() => revert(true));
+  $('revert').onclick = () => guard(() => revert(false));
+</script>
+</body>
+</html>
