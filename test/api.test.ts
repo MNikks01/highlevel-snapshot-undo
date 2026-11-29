@@ -54,7 +54,8 @@ describe('API', () => {
     const auth = { authorization: `Bearer ${'k'.repeat(32)}` };
     const codes = [];
     for (let i = 0; i < 3; i++) codes.push((await a.inject({ url: '/v1/pushes', headers: auth })).statusCode);
-    expect(codes).toEqual([200, 200, 429]);
+    // The rejected unauthenticated call above shares the bucket: one client, one limit, whatever header it sends.
+    expect(codes).toEqual([200, 429, 429]);
     const home = await a.inject({ url: '/' });
     expect(home.headers['content-security-policy']).toMatch(/script-src 'sha256-/);
     expect(home.headers['x-frame-options']).toBe('DENY');
